@@ -236,6 +236,7 @@ See the [`hello-world`](examples/hello-world) tutorial for a complete walkthroug
 
 - `DeprecateFlag` keeps a flag working, hides it from help and warns only when it is used.
 - Commands implementing `Deprecated() string` warn before running and are hidden from the command list.
+- Commands implementing `Hidden() bool` returning true keep working without a warning and are hidden from the command list, for commands meant for other programs to call.
 - Human-readable output may change between releases, so scripts should use `--plain` or `--json`.
 
 ### Signals and control characters

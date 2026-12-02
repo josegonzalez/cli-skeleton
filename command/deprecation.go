@@ -17,6 +17,13 @@ type Deprecated interface {
 	Deprecated() string
 }
 
+// Hidden is implemented by commands that should keep working but stay out of
+// the command list, such as commands meant for other programs to call.
+// Unlike Deprecated, running a hidden command prints no warning.
+type Hidden interface {
+	Hidden() bool
+}
+
 // DeprecateFlag marks a flag as deprecated. It is hidden from help, keeps
 // working, and prints a warning to stderr only when it is used. Pass the
 // name of the flag that replaces it, or an empty string when there is none.
@@ -83,8 +90,8 @@ func addAliases(meta *Meta, commands map[string]cli.CommandFactory, aliases map[
 	}
 }
 
-// hideDeprecatedCommands hides deprecated commands from the command list.
-func hideDeprecatedCommands(meta *Meta, commands map[string]cli.CommandFactory) {
+// hideCommands hides deprecated and hidden commands from the command list.
+func hideCommands(meta *Meta, commands map[string]cli.CommandFactory) {
 	if meta.registry == nil {
 		meta.registry = &commandRegistry{}
 	}
@@ -104,7 +111,14 @@ func hideDeprecatedCommands(meta *Meta, commands map[string]cli.CommandFactory) 
 		if err != nil {
 			continue
 		}
-		if d, ok := c.(Deprecated); ok && d.Deprecated() != "" && !meta.isHidden(name) {
+		if meta.isHidden(name) {
+			continue
+		}
+		if d, ok := c.(Deprecated); ok && d.Deprecated() != "" {
+			meta.registry.hidden = append(meta.registry.hidden, name)
+			continue
+		}
+		if h, ok := c.(Hidden); ok && h.Hidden() {
 			meta.registry.hidden = append(meta.registry.hidden, name)
 		}
 	}
