@@ -233,7 +233,7 @@ func Main(ctx context.Context, appName string, version string, args []string, co
 
 	commands := Commands(ctx, meta, commandsFunc)
 	addBuiltinCommands(meta, commands)
-	hideDeprecatedCommands(meta, commands)
+	hideCommands(meta, commands)
 	addAliases(meta, commands, o.aliases)
 
 	if isCompletionRequest() {

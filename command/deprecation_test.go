@@ -24,6 +24,23 @@ func (c *deprecatedCommand) Run(args []string) int {
 	})
 }
 
+type hiddenCommand struct {
+	testCommand
+}
+
+func (c *hiddenCommand) Hidden() bool {
+	return true
+}
+
+func (c *hiddenCommand) Run(args []string) int {
+	return Execute(c, args, func(arguments map[string]Argument) error {
+		if c.run != nil {
+			c.run(&c.testCommand, arguments)
+		}
+		return nil
+	})
+}
+
 func TestDeprecateFlag(t *testing.T) {
 	var count int
 	c := &testCommand{name: "eat", flags: FlagSetClient}
@@ -92,6 +109,48 @@ func TestDeprecatedCommand(t *testing.T) {
 	})
 	if strings.Contains(got.stdout, "munch") {
 		t.Fatalf("deprecated commands should be hidden from the command list:\n%s", got.stdout)
+	}
+}
+
+func TestHiddenCommand(t *testing.T) {
+	var ran bool
+	run := func(*testCommand, map[string]Argument) int {
+		ran = true
+		return 0
+	}
+	commandsFunc := map[string]*testCommand{"eat": {name: "eat"}}
+	extra := map[string]func(Meta) Command{
+		"plugin-metadata": func(meta Meta) Command {
+			c := &hiddenCommand{testCommand: testCommand{name: "plugin-metadata", run: run}}
+			c.Meta = meta
+			return c
+		},
+	}
+
+	got := runTestMainWithFactories(t, []string{"plugin-metadata"}, commandsFunc, extra)
+	if got.code != 0 || !ran {
+		t.Fatalf("a hidden command should keep working: %d %q", got.code, got.stderr)
+	}
+	if got.stderr != "" {
+		t.Fatalf("a hidden command should not warn: %q", got.stderr)
+	}
+
+	got = runTestMainWithFactories(t, []string{"--help"}, commandsFunc, extra)
+	if strings.Contains(got.stdout, "plugin-metadata") {
+		t.Fatalf("hidden commands should be hidden from the command list:\n%s", got.stdout)
+	}
+	if !strings.Contains(got.stdout, "eat") {
+		t.Fatalf("visible commands should stay in the command list:\n%s", got.stdout)
+	}
+
+	got = runTestMainWithFactories(t, []string{"plugin-metadata", "--help"}, commandsFunc, extra)
+	if got.code != 0 {
+		t.Fatalf("a hidden command should still have help: %d %q", got.code, got.stderr)
+	}
+
+	got = runTestMainWithFactories(t, []string{"plugin-metadat"}, commandsFunc, extra)
+	if strings.Contains(got.stderr, `"plugin-metadata"`) {
+		t.Fatalf("hidden commands should not be suggested: %q", got.stderr)
 	}
 }
 
