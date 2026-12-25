@@ -233,3 +233,98 @@ func TestNotACommand(t *testing.T) {
 	}
 	expectProblems(t, Problems("app", commands), `command "mock" does not implement command.Command`)
 }
+
+func TestSkipSimilarNames(t *testing.T) {
+	commands := commandsOf(
+		&lintCommand{name: "login", flags: func(c *lintCommand, f *flag.FlagSet) { f.String("password", "", "") }},
+		&lintCommand{name: "logout"},
+		&lintCommand{name: "update"},
+		&lintCommand{name: "upgrade"},
+	)
+	loginProblem := `commands "login" and "logout" are easy to confuse`
+	expectProblems(t, Problems("app", commands), loginProblem)
+
+	for _, skipped := range [][]string{{"login", "logout"}, {"login"}, {"logout"}} {
+		problems := Problems("app", commands, SkipCheck(CheckSimilarNames, skipped...))
+		if len(problems) != 2 {
+			t.Errorf("skipping %v: expected 2 problems, got:\n%s", skipped, strings.Join(problems, "\n"))
+		}
+		expectProblems(t, problems,
+			"--password looks like it takes a secret",
+			`commands "update" and "upgrade" are easy to confuse`,
+		)
+	}
+
+	allowed := commandsOf(&lintCommand{name: "login"}, &lintCommand{name: "logout"})
+	ValidateCommands(t, "app", allowed, SkipCheck(CheckSimilarNames, "login", "logout"))
+}
+
+func TestSkipNestedCommand(t *testing.T) {
+	commands := commandsOf(
+		&lintCommand{name: "lollipop eat"}, &lintCommand{name: "lollipop ear"},
+		&lintCommand{name: "candy eat"}, &lintCommand{name: "candy ear"},
+	)
+	problems := Problems("app", commands, SkipCheck(CheckSimilarNames, "lollipop eat"))
+	if len(problems) != 1 {
+		t.Errorf("expected 1 problem, got:\n%s", strings.Join(problems, "\n"))
+	}
+	expectProblems(t, problems, `commands "candy ear" and "candy eat"`)
+}
+
+func TestSkipCheckPerCommand(t *testing.T) {
+	manyExamples := make([]command.Example, MaxExamples+1)
+	var manyArgs []command.Argument
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		manyArgs = append(manyArgs, command.Argument{Name: name, Type: command.ArgumentString})
+	}
+	badFlag := func(c *lintCommand, f *flag.FlagSet) { f.Bool("x", false, "") }
+	secrets := func(c *lintCommand, f *flag.FlagSet) {
+		f.String("token", "", "")
+		c.EnvFlag(f, "token")
+	}
+
+	tests := map[Check][2]*lintCommand{
+		CheckNames:     {{name: "Swallow"}, {name: "Drink"}},
+		CheckExamples:  {{name: "swallow", examples: manyExamples}, {name: "drink", examples: manyExamples}},
+		CheckArguments: {{name: "swallow", args: manyArgs}, {name: "drink", args: manyArgs}},
+		CheckFlags:     {{name: "swallow", flags: badFlag}, {name: "drink", flags: badFlag}},
+		CheckSecrets:   {{name: "swallow", flags: secrets}, {name: "drink", flags: secrets}},
+	}
+	for check, pair := range tests {
+		t.Run(string(check), func(t *testing.T) {
+			commands := commandsOf(pair[0], pair[1])
+			expectProblems(t, Problems("app", commands), pair[0].name, pair[1].name)
+
+			problems := Problems("app", commands, SkipCheck(check, pair[0].name))
+			expectProblems(t, problems, pair[1].name)
+			for _, problem := range problems {
+				if strings.Contains(problem, pair[0].name) {
+					t.Errorf("unexpected problem: %s", problem)
+				}
+			}
+
+			problems = Problems("app", commands, SkipCheck(check, pair[0].name), SkipCheck(check, pair[1].name))
+			if len(problems) != 0 {
+				t.Errorf("repeated options should add up, got:\n%s", strings.Join(problems, "\n"))
+			}
+		})
+	}
+}
+
+func TestSkipFlagTypes(t *testing.T) {
+	commands := commandsOf(
+		&lintCommand{name: "drink", flags: func(c *lintCommand, f *flag.FlagSet) { f.String("count", "", "") }},
+		&lintCommand{name: "swallow", flags: func(c *lintCommand, f *flag.FlagSet) { f.Int("count", 1, "") }},
+	)
+	for _, name := range []string{"drink", "swallow"} {
+		if problems := Problems("app", commands, SkipCheck(CheckFlags, name)); len(problems) != 0 {
+			t.Errorf("skipping %s: unexpected problems: %v", name, problems)
+		}
+	}
+}
+
+func TestSkipCheckUnknown(t *testing.T) {
+	commands := commandsOf(&lintCommand{name: "eat"})
+	expectProblems(t, Problems("app", commands, SkipCheck(CheckFlags, "drink")), `"flags" is skipped for command "drink", which does not exist`)
+	expectProblems(t, Problems("app", commands, SkipCheck("nope", "eat")), `unknown check "nope"`)
+}

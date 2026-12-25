@@ -63,6 +63,64 @@ var builtinCommands = map[string]bool{
 	"help":       true,
 }
 
+// Check names a group of checks that SkipCheck can turn off for a command.
+type Check string
+
+const (
+	// CheckNames checks that command names are lowercase.
+	CheckNames Check = "names"
+
+	// CheckSimilarNames checks for confusingly similar sibling commands.
+	CheckSimilarNames Check = "similar-names"
+
+	// CheckExamples checks the number of examples.
+	CheckExamples Check = "examples"
+
+	// CheckArguments checks the number of positional arguments.
+	CheckArguments Check = "arguments"
+
+	// CheckFlags checks long flag names, short flags, that flags have the
+	// same type everywhere, and the names of environment variables.
+	CheckFlags Check = "flags"
+
+	// CheckSecrets checks for secrets passed through flags or environment
+	// variables.
+	CheckSecrets Check = "secrets"
+)
+
+// knownChecks are the checks SkipCheck accepts.
+var knownChecks = map[Check]bool{
+	CheckNames: true, CheckSimilarNames: true, CheckExamples: true,
+	CheckArguments: true, CheckFlags: true, CheckSecrets: true,
+}
+
+// Option configures ValidateCommands and Problems.
+type Option func(*validator)
+
+// SkipCheck turns off a check for the given commands, named by their full
+// path, such as `lollipop eat`. Every other check still applies to them:
+//
+//	commandtest.ValidateCommands(t, AppName, Commands,
+//		commandtest.SkipCheck(commandtest.CheckSimilarNames, "login", "logout"),
+//	)
+//
+// Two similar names are allowed when either command skips
+// CheckSimilarNames. Skipping an unknown check, or a check for a command
+// the app does not define, is reported as a problem.
+func SkipCheck(check Check, commands ...string) Option {
+	return func(v *validator) {
+		if v.skipped == nil {
+			v.skipped = map[Check]map[string]bool{}
+		}
+		if v.skipped[check] == nil {
+			v.skipped[check] = map[string]bool{}
+		}
+		for _, name := range commands {
+			v.skipped[check][normalizeName(name)] = true
+		}
+	}
+}
+
 // secretWords mark flag and env names that look like they hold secrets.
 var secretWords = map[string]bool{
 	"apikey": true, "credential": true, "credentials": true, "key": true,
@@ -94,17 +152,22 @@ var (
 //   - flags and environment variables that look like secrets are read from
 //     files, such as --password-file;
 //   - environment variable names are valid.
-func ValidateCommands(t testing.TB, appName string, commandsFunc command.CommandFunc) {
+//
+// Pass SkipCheck to turn off a check for certain commands.
+func ValidateCommands(t testing.TB, appName string, commandsFunc command.CommandFunc, opts ...Option) {
 	t.Helper()
 
-	for _, problem := range Problems(appName, commandsFunc) {
+	for _, problem := range Problems(appName, commandsFunc, opts...) {
 		t.Error(problem)
 	}
 }
 
 // Problems returns the problems ValidateCommands reports.
-func Problems(appName string, commandsFunc command.CommandFunc) []string {
+func Problems(appName string, commandsFunc command.CommandFunc, opts ...Option) []string {
 	v := &validator{flagTypes: map[string]flagType{}}
+	for _, opt := range opts {
+		opt(v)
+	}
 	v.checkAppName(appName)
 
 	meta := command.NewMeta(context.Background(), appName, "")
@@ -116,6 +179,7 @@ func Problems(appName string, commandsFunc command.CommandFunc) []string {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	v.checkSkipped(names)
 
 	for _, name := range names {
 		v.checkCommandName(name)
@@ -150,6 +214,41 @@ type flagType struct {
 type validator struct {
 	problems  []string
 	flagTypes map[string]flagType
+	skipped   map[Check]map[string]bool
+}
+
+// skips reports whether a check is turned off for a command.
+func (v *validator) skips(check Check, command string) bool {
+	return v.skipped[check][normalizeName(command)]
+}
+
+// normalizeName separates the words of a command name by single spaces.
+func normalizeName(name string) string {
+	return strings.Join(strings.Fields(name), " ")
+}
+
+// checkSkipped reports skipped checks that do not exist, and skipped
+// commands that are not defined.
+func (v *validator) checkSkipped(names []string) {
+	defined := map[string]bool{}
+	for _, name := range names {
+		defined[normalizeName(name)] = true
+	}
+
+	var problems []string
+	for check, commands := range v.skipped {
+		if !knownChecks[check] {
+			problems = append(problems, fmt.Sprintf("SkipCheck: unknown check %q", check))
+			continue
+		}
+		for name := range commands {
+			if !defined[name] {
+				problems = append(problems, fmt.Sprintf("SkipCheck: %q is skipped for command %q, which does not exist", check, name))
+			}
+		}
+	}
+	sort.Strings(problems)
+	v.problems = append(v.problems, problems...)
 }
 
 func (v *validator) addf(format string, args ...interface{}) {
@@ -166,6 +265,9 @@ func (v *validator) checkAppName(appName string) {
 }
 
 func (v *validator) checkCommandName(name string) {
+	if v.skips(CheckNames, name) {
+		return
+	}
 	for _, word := range strings.Fields(name) {
 		if !wordPattern.MatchString(word) {
 			v.addf("command %q: %q should be lowercase letters and digits, with dashes only between words", name, word)
@@ -174,7 +276,7 @@ func (v *validator) checkCommandName(name string) {
 }
 
 func (v *validator) checkCommand(name string, c command.Command) {
-	if examples := c.Examples(); len(examples) > MaxExamples {
+	if examples := c.Examples(); len(examples) > MaxExamples && !v.skips(CheckExamples, name) {
 		v.addf("command %q has %d examples; show at most %d and move the rest to the docs", name, len(examples), MaxExamples)
 	}
 
@@ -184,7 +286,7 @@ func (v *validator) checkCommand(name string, c command.Command) {
 			positional++
 		}
 	}
-	if positional > MaxPositionalArguments {
+	if positional > MaxPositionalArguments && !v.skips(CheckArguments, name) {
 		v.addf("command %q takes %d positional arguments; use flags for anything past %d", name, positional, MaxPositionalArguments)
 	}
 
@@ -199,10 +301,10 @@ func (v *validator) checkCommand(name string, c command.Command) {
 
 	if meta, ok := c.(interface{ EnvFlags() map[string]string }); ok {
 		for flagName, env := range meta.EnvFlags() {
-			if !envPattern.MatchString(env) {
+			if !envPattern.MatchString(env) && !v.skips(CheckFlags, name) {
 				v.addf("command %q: environment variable %q for --%s should only use uppercase letters, digits and underscores, and not start with a digit", name, env, flagName)
 			}
-			if looksSecret(env) {
+			if looksSecret(env) && !v.skips(CheckSecrets, name) {
 				v.addf("command %q: --%s is bound to %s, but secrets should not be read from environment variables; read them from a file with command.ReadSecret", name, flagName, env)
 			}
 		}
@@ -210,6 +312,17 @@ func (v *validator) checkCommand(name string, c command.Command) {
 }
 
 func (v *validator) checkFlag(command string, f *flag.Flag) {
+	if !v.skips(CheckFlags, command) {
+		v.checkFlagConventions(command, f)
+	}
+
+	if looksSecret(f.Name) && !v.skips(CheckSecrets, command) {
+		v.addf("command %q: --%s looks like it takes a secret, which leaks into shell history and process lists; accept --%s-file or stdin instead", command, f.Name, f.Name)
+	}
+}
+
+// checkFlagConventions checks the names and type of a flag.
+func (v *validator) checkFlagConventions(command string, f *flag.Flag) {
 	if len(f.Name) < 2 {
 		v.addf("command %q: flag --%s needs a descriptive long name", command, f.Name)
 	}
@@ -230,10 +343,6 @@ func (v *validator) checkFlag(command string, f *flag.Flag) {
 		v.addf("flag --%s is a %s in %q but a %s in %q; use the same type everywhere", f.Name, previous.typ, previous.command, f.Value.Type(), command)
 	} else if !ok {
 		v.flagTypes[f.Name] = flagType{typ: f.Value.Type(), command: command}
-	}
-
-	if looksSecret(f.Name) {
-		v.addf("command %q: --%s looks like it takes a secret, which leaks into shell history and process lists; accept --%s-file or stdin instead", command, f.Name, f.Name)
 	}
 }
 
@@ -286,8 +395,12 @@ func (v *validator) checkSimilarNames(names []string) {
 				if a == b || (builtinCommands[a] && builtinCommands[b] && parent == "") {
 					continue
 				}
+				first, second := strings.TrimSpace(parent+" "+a), strings.TrimSpace(parent+" "+b)
+				if v.skips(CheckSimilarNames, first) || v.skips(CheckSimilarNames, second) {
+					continue
+				}
 				if similar(a, b) {
-					v.addf("commands %q and %q are easy to confuse; pick names that differ more", strings.TrimSpace(parent+" "+a), strings.TrimSpace(parent+" "+b))
+					v.addf("commands %q and %q are easy to confuse; pick names that differ more", first, second)
 				}
 			}
 		}

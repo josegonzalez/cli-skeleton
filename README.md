@@ -322,6 +322,16 @@ func TestCommands(t *testing.T) {
 }
 ```
 
+Pass `commandtest.SkipCheck` to turn off a check for certain commands. For example, `login` and `logout` are reported as easy to confuse, so an app that wants both can allow them:
+
+```go
+commandtest.ValidateCommands(t, AppName, Commands,
+  commandtest.SkipCheck(commandtest.CheckSimilarNames, "login", "logout"),
+)
+```
+
+Every other check still applies to those commands. The checks are `CheckNames`, `CheckSimilarNames`, `CheckExamples`, `CheckArguments`, `CheckFlags` and `CheckSecrets`. Nested commands are named by their full path, such as `lollipop eat`, and skipping a check for a command that does not exist is reported as a problem.
+
 To test this project, run the unit tests of the library and the examples, then the [bats](https://github.com/bats-core/bats-core) integration tests, which build the examples first:
 
 ```shell
